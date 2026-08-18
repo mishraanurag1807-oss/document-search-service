@@ -55,8 +55,8 @@ public class SearchCacheService {
         }
     }
 
-    public String buildKey(String tenantId, String mode, String query, int page, int size) {
-        String raw = tenantId + ":" + mode + ":" + query + ":" + page + ":" + size;
+    public String buildKey(String tenantId, String mode, String query, String tag, int page, int size) {
+        String raw = tenantId + ":" + mode + ":" + query + ":" + (tag == null ? "" : tag) + ":" + page + ":" + size;
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hash = digest.digest(raw.getBytes(StandardCharsets.UTF_8));

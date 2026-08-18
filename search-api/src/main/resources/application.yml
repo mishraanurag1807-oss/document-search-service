@@ -43,6 +43,7 @@ spring:
         enable.idempotence: true
 
 app:
+  version: ${APP_VERSION:v1}
   kafka:
     topic: document-events
     partitions: 6

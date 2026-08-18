@@ -99,22 +99,26 @@ This is intentionally polyglot: each store does the one thing it's best at, rath
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/documents` | Index a new document (returns 202, async indexing) |
-| `GET` | `/search?q=&mode=&page=&size=` | Search (`mode`: `keyword` default, `semantic`, `hybrid`) |
+| `GET` | `/search?q=&mode=&tag=&page=&size=` | Search (`mode`: `keyword` default, `semantic`, `hybrid`); fuzzy matching + highlighting on the keyword path; `tag` drills into a facet value; response always includes `facets.tags` counts (see below) |
 | `GET` | `/documents/{id}` | Retrieve document metadata + status |
 | `DELETE` | `/documents/{id}` | Soft-delete + remove from search index |
 | `GET` | `/health` | Aggregated dependency health (Postgres, Redis, Elasticsearch, Kafka, Qdrant) |
+| `GET` | `/version` | Which deployment (blue/green) served the request — see `docs/blue_green/` |
 
-All endpoints except `/health` require `X-Tenant-Id`. Full request/response examples: [`curl_examples.sh`](curl_examples.sh).
+All endpoints except `/health` and `/version` require `X-Tenant-Id`. Full request/response examples: [`curl_examples.sh`](curl_examples.sh).
+
+**Faceted search**: every keyword/hybrid `GET /search` response includes a `facets.tags` array (`{value, count}` per tag, from an Elasticsearch terms aggregation over the query's matched set), and an optional `&tag=` param filters results to just that facet value — the standard facet-then-drill-down pattern. Semantic-only search has no facets (Qdrant isn't queried for aggregate tag counts here; out of scope for the mock-embedding prototype).
 
 ## 5. Consistency model
 
 - **Writes to Postgres are strongly consistent**: once `POST /documents` returns 202, `GET /documents/{id}` immediately reflects it (status `PENDING`).
 - **The search index is eventually consistent**: a document is not searchable until indexer-worker processes its Kafka event — typically sub-second, bounded by consumer lag. This is a deliberate trade-off: synchronous dual-writes to Postgres *and* Elasticsearch in the request path would tie search-api's write latency to Elasticsearch's, and a partial failure (Postgres commits, ES write fails) would leave the two stores silently inconsistent with no recovery path. The async pipeline makes that failure mode explicit (`status=FAILED`, message on the DLT) instead of invisible.
+- **`status=INDEXED` means "accepted," not "searchable this instant"**: indexer-worker calls Elasticsearch's index API, then Qdrant's, then flips the Postgres status — all three of those steps can complete faster than Elasticsearch's default 1s `refresh_interval`, so a query fired in the same instant `status` flips to `INDEXED` can still miss the document for up to ~1s. (Qdrant has no equivalent delay — points are searchable immediately after upsert — which is why `mode=semantic`/`hybrid` can find a document that `mode=keyword` briefly can't.) A production system with a tighter freshness requirement would either poll/query with `refresh=wait_for` on the specific write (throughput cost, only for cases that need it) or treat "indexed" purely as a write-acceptance signal and let clients tolerate the sub-second staleness window, which is what this prototype does — `curl_examples.sh` adds a short buffer after the status check specifically to avoid flaking on this.
 - **Trade-off accepted**: a document is briefly invisible to search after creation. For a search product this is normal (every major search engine works this way); it would not be acceptable for, e.g., a payments ledger.
 
 ## 6. Caching strategy
 
-- `GET /search` responses are cached in Redis, keyed by `sha256(tenantId:mode:query:page:size)`, TTL 30s (`app.search-cache.ttl-seconds`).
+- `GET /search` responses are cached in Redis, keyed by `sha256(tenantId:mode:query:tag:page:size)`, TTL 30s (`app.search-cache.ttl-seconds`).
 - **No active invalidation on write** — a newly indexed document may not appear in a cached search result for up to the TTL window. This is a conscious prototype simplification; production hardening would add either a short TTL tuned to the freshness SLA (current approach) or tenant-scoped cache-key versioning bumped on write (more complex, avoids any staleness window).
 - Rate-limit counters also live in Redis (see §7) — a separate concern from search caching but the same store, since both want sub-millisecond shared state across replicas.
 

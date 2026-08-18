@@ -53,8 +53,10 @@ Honest assessment of what this prototype has, and what it would take to run it a
 
 **Implemented**: BM25 relevance via Elasticsearch, Redis cache-aside on search results (30s TTL), connection pooling (HikariCP), async indexing so write latency isn't coupled to search-index latency.
 
+**Implemented (partial)**: a load test exists (`docs/benchmark.sh`, results in `docs/PERFORMANCE.md`) covering keyword/semantic/hybrid/faceted search under concurrency, with real p50/p95/p99 numbers. It runs on a single laptop with the client colocated with the whole stack, at a 300-document scale — useful as a design sanity-check (e.g. proving the cache actually reduces latency), not as evidence toward the 500ms p95 / 1000 req/s production target.
+
 **Not implemented, needed for production**:
-- **Load testing** against the actual 500ms p95 / 1000 req/s targets — this prototype has been smoke-tested for correctness (see `curl_examples.sh`), not load-tested. A real readiness assessment needs a tool like k6 or Gatling run against a realistically-sized dataset.
+- **Load testing at production scale** — a real readiness assessment needs a tool like k6 or Gatling, a benchmark client on separate hardware from the system under test, and a realistically-sized (10M+ document) dataset against a properly provisioned cluster, not a single-laptop 300-document run.
 - **Index tuning**: Elasticsearch refresh interval, shard count, and analyzer configuration are all defaults here; production tuning requires knowing actual document size/count and query patterns.
 - **Query-time cost controls**: no query complexity limits (e.g., a pathological `q=` value with many wildcard terms could be expensive) — needs guardrails before exposing search to untrusted input at scale.
 
@@ -64,7 +66,7 @@ Honest assessment of what this prototype has, and what it would take to run it a
 
 **Not implemented, needed for production**:
 - **Real deployment target** (Kubernetes/ECS/etc.) — docker-compose is a dev tool, not a production orchestrator; no rolling-update strategy, no pod autoscaling, no resource limits configured here.
-- **Zero-downtime deploys**: would need readiness/liveness probes wired to `/health` (or split into separate liveness vs. readiness checks — today `/health` conflates "is the process up" with "are all dependencies reachable," which is fine for `docker-compose` but wrong for k8s liveness probes, which should never depend on downstream services), plus a rolling or blue-green strategy (see Bonus section of the assignment).
+- **Zero-downtime deploys**: `docs/blue_green/` demonstrates the cutover mechanism (nginx in front of two app instances, health-gated switch, instant rollback — see that folder's README for the walkthrough) using docker-compose, which proves the mechanism but is not itself a production orchestrator. A real deployment still needs readiness/liveness probes wired to `/health` (or split into separate liveness vs. readiness checks — today `/health` conflates "is the process up" with "are all dependencies reachable," which is fine for `docker-compose` but wrong for k8s liveness probes, which should never depend on downstream services) and a real load balancer / orchestrator-native rolling or blue-green strategy (k8s Deployment/Argo Rollouts, an ALB with weighted target groups, etc.) in place of the nginx stand-in.
 - **Backup/recovery**: Postgres has no backup schedule configured; Elasticsearch/Qdrant have no snapshot policy. Production needs automated backups with tested restore procedures and a documented RPO/RTO.
 - **Capacity planning & runbooks**: none exist yet; needed before an on-call rotation could operate this safely.
 

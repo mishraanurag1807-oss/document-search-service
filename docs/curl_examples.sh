@@ -30,6 +30,11 @@ for i in $(seq 1 10); do
   [ "$STATUS" = "INDEXED" ] && break
   sleep 1
 done
+# status=INDEXED means indexer-worker's ES write was *accepted*, not that it's
+# necessarily searchable yet -- Elasticsearch's default 1s refresh interval
+# means a just-accepted write can miss the very next query. See
+# docs/ARCHITECTURE.md Sec.5 "Consistency model".
+sleep 1.5
 
 echo
 echo "=== Get document by id ==="
@@ -46,6 +51,11 @@ curl -s "$BASE_URL/search?q=revenue&mode=semantic" -H "X-Tenant-Id: acme" | pyth
 echo
 echo "=== Hybrid search (reciprocal rank fusion of keyword + semantic) ==="
 curl -s "$BASE_URL/search?q=revenue&mode=hybrid" -H "X-Tenant-Id: acme" | python3 -m json.tool
+
+echo
+echo "=== Faceted search: facet counts on tags, then drill into one ==="
+curl -s "$BASE_URL/search?q=revenue" -H "X-Tenant-Id: acme" | python3 -m json.tool
+curl -s "$BASE_URL/search?q=revenue&tag=finance" -H "X-Tenant-Id: acme" | python3 -m json.tool
 
 echo
 echo "=== Tenant isolation: a different tenant cannot see this document ==="

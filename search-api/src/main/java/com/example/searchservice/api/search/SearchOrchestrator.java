@@ -1,6 +1,7 @@
 package com.example.searchservice.api.search;
 
 import com.example.searchservice.api.cache.SearchCacheService;
+import com.example.searchservice.api.web.dto.FacetBucket;
 import com.example.searchservice.api.web.dto.SearchResponse;
 import com.example.searchservice.api.web.dto.SearchResultItem;
 import lombok.extern.slf4j.Slf4j;
@@ -27,32 +28,32 @@ public class SearchOrchestrator {
         this.cacheService = cacheService;
     }
 
-    public SearchResponse search(String tenantId, String query, String mode, int page, int size) {
-        String cacheKey = cacheService.buildKey(tenantId, mode, query, page, size);
+    public SearchResponse search(String tenantId, String query, String mode, String tag, int page, int size) {
+        String cacheKey = cacheService.buildKey(tenantId, mode, query, tag, page, size);
         var cached = cacheService.get(cacheKey);
         if (cached.isPresent()) {
             SearchResponse hit = cached.get();
-            return new SearchResponse(hit.total(), hit.tookMs(), true, hit.mode(), hit.results());
+            return new SearchResponse(hit.total(), hit.tookMs(), true, hit.mode(), hit.results(), hit.facets());
         }
 
         SearchResponse response = switch (mode) {
             case "semantic" -> semanticSearch(tenantId, query, page, size);
-            case "hybrid" -> hybridSearch(tenantId, query, page, size);
-            default -> keywordSearch(tenantId, query, page, size);
+            case "hybrid" -> hybridSearch(tenantId, query, tag, page, size);
+            default -> keywordSearch(tenantId, query, tag, page, size);
         };
 
         cacheService.put(cacheKey, response);
         return response;
     }
 
-    private SearchResponse keywordSearch(String tenantId, String query, int page, int size) {
+    private SearchResponse keywordSearch(String tenantId, String query, String tag, int page, int size) {
         long start = System.currentTimeMillis();
         try {
-            ElasticsearchSearchService.Page result = elasticsearchSearchService.search(tenantId, query, page, size);
-            return new SearchResponse(result.total(), result.tookMs(), false, "keyword", result.items());
+            ElasticsearchSearchService.Page result = elasticsearchSearchService.search(tenantId, query, tag, page, size);
+            return new SearchResponse(result.total(), result.tookMs(), false, "keyword", result.items(), result.facets());
         } catch (Exception e) {
             log.error("Elasticsearch search failed: {}", e.getMessage());
-            return new SearchResponse(0, System.currentTimeMillis() - start, false, "keyword", List.of());
+            return new SearchResponse(0, System.currentTimeMillis() - start, false, "keyword", List.of(), Map.of());
         }
     }
 
@@ -60,7 +61,10 @@ public class SearchOrchestrator {
         long start = System.currentTimeMillis();
         List<SearchResultItem> items = qdrantSearchService.search(tenantId, query, page, size);
         long took = System.currentTimeMillis() - start;
-        return new SearchResponse(items.size(), took, false, "semantic", items);
+        // Qdrant payload filters could support facet counts too, but that's
+        // out of scope for the mock-embedding prototype — facets are only
+        // meaningful on the keyword/hybrid paths that touch Elasticsearch.
+        return new SearchResponse(items.size(), took, false, "semantic", items, Map.of());
     }
 
     /**
@@ -69,11 +73,14 @@ public class SearchOrchestrator {
      * to combine keyword and vector rankings without needing their raw
      * scores to be on the same scale.
      */
-    private SearchResponse hybridSearch(String tenantId, String query, int page, int size) {
+    private SearchResponse hybridSearch(String tenantId, String query, String tag, int page, int size) {
         long start = System.currentTimeMillis();
         List<SearchResultItem> keywordResults;
+        Map<String, List<FacetBucket>> facets = Map.of();
         try {
-            keywordResults = elasticsearchSearchService.search(tenantId, query, page, size).items();
+            ElasticsearchSearchService.Page keywordPage = elasticsearchSearchService.search(tenantId, query, tag, page, size);
+            keywordResults = keywordPage.items();
+            facets = keywordPage.facets();
         } catch (Exception e) {
             log.error("Elasticsearch leg of hybrid search failed: {}", e.getMessage());
             keywordResults = List.of();
@@ -95,7 +102,7 @@ public class SearchOrchestrator {
                 });
 
         long took = System.currentTimeMillis() - start;
-        return new SearchResponse(fused.size(), took, false, "hybrid", fused);
+        return new SearchResponse(fused.size(), took, false, "hybrid", fused, facets);
     }
 
     private void rankAndFuse(List<SearchResultItem> results, Map<String, Double> fusedScore, Map<String, SearchResultItem> byId) {

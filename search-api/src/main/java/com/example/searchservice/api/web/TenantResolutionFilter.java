@@ -40,7 +40,7 @@ public class TenantResolutionFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return path.startsWith("/health") || path.startsWith("/actuator");
+        return path.startsWith("/health") || path.startsWith("/actuator") || path.startsWith("/version");
     }
 
     @Override

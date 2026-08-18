@@ -1,0 +1,60 @@
+# Blue-green deployment demo. Run alongside the main stack:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.bluegreen.yml up -d --build
+#
+# This adds a second search-api instance ("green") and an nginx proxy in
+# front of both. nginx starts pointed at "blue" (the existing search-api
+# service, unchanged). docs/blue_green/switch.sh cuts traffic over to
+# "green" via an nginx config reload (no dropped connections) after
+# health-gating it first, and can cut back to "blue" just as easily —
+# that round-trip is the actual deployment-strategy demo. See
+# docs/PERFORMANCE.md / docs/blue_green/README.md for the walkthrough.
+services:
+  search-api:
+    environment:
+      APP_VERSION: blue
+
+  search-api-green:
+    build:
+      context: .
+      dockerfile: search-api/Dockerfile
+    restart: on-failure
+    ports:
+      - "8082:8080"
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: searchdb
+      DB_USER: searchapp
+      DB_PASSWORD: searchapp
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      ES_HOST: elasticsearch
+      ES_PORT: 9200
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: 6333
+      APP_VERSION: green
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: bluegreen-nginx
+    volumes:
+      - ./docs/blue_green/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docs/blue_green:/etc/nginx/conf.d
+    ports:
+      - "8090:80"
+    depends_on:
+      - search-api
+      - search-api-green
