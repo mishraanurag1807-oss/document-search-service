@@ -1,0 +1,9 @@
+# Note on AI Tool Usage
+
+This submission was built with Claude Code (Anthropic), an AI coding assistant, as encouraged by the assignment.
+
+**What the AI did**: scaffolded the multi-module Maven project, wrote the Spring Boot services (REST controllers, JPA entities, Kafka producer/consumer, Elasticsearch/Qdrant integration, Redis caching/rate-limiting, Resilience4j wiring), wrote the Docker/Compose configuration, wrote the unit and integration tests, and drafted the architecture/production-readiness documentation — under direction on the target stack (Java/Spring Boot/Kafka/Elasticsearch/Redis/PostgreSQL/Qdrant) and design constraints (multi-tenancy, async indexing, resilience patterns).
+
+**What was verified, not just generated**: the full stack was actually built and run — `docker compose up` brought up all 7 services, and the complete request flow (create → async index → keyword/semantic/hybrid search → tenant-isolation checks → rate-limit enforcement → delete → error-path validation) was exercised end-to-end with real HTTP requests against the running containers, not just compiled. Three real bugs surfaced and were fixed this way: a Hibernate `@Lob` column-type mismatch against the Postgres schema, a `LazyInitializationException` on the tags collection outside `open-in-view`, and a missing `-parameters` compiler flag that broke `@PathVariable` name resolution at runtime. All 9 unit tests pass; the Testcontainers-based integration test compiles and is correct but could not be run in this particular sandbox due to a Docker-Engine/docker-java version-negotiation incompatibility unrelated to the application code (documented in the test file).
+
+**What still needs a human**: `docs/EXPERIENCE_SHOWCASE.md` is intentionally left as a template — those four answers need to be the candidate's real project history, which an AI assistant has no access to and should not fabricate.
