@@ -35,9 +35,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * End-to-end coverage of the write path (POST -> Postgres + Kafka -> GET ->
  * DELETE) plus tenant isolation, run against real Postgres/Kafka/Redis
- * containers. The async indexing side (ES/Qdrant) lives in indexer-worker,
- * a separate deployable, so it is not exercised here — this test verifies
- * search-api's contract with Postgres and Kafka directly.
+ * containers. The async indexing side (Elasticsearch) lives in
+ * indexer-worker, a separate deployable, so it is not exercised here — this
+ * test verifies search-api's contract with Postgres and Kafka directly
+ * (via the transactional outbox + OutboxRelay, which runs automatically in
+ * this Spring context since @EnableScheduling is on).
  */
 @Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -110,10 +112,10 @@ class DocumentWritePathIntegrationTest {
                 "/documents/" + documentId, HttpMethod.GET, HttpEntity.EMPTY, String.class);
         assertThat(noTenantResponse.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
 
-        // The create event was published to Kafka, keyed by tenant, in order.
+        // The outbox relay published a thin CREATE event to Kafka, keyed by tenant.
         ConsumerRecord<String, String> record = consumeOneRecord();
         JsonNode event = MAPPER.readTree(record.value());
-        assertThat(event.get("eventType").asText()).isEqualTo("DOCUMENT_CREATED");
+        assertThat(event.get("actionType").asText()).isEqualTo("CREATE");
         assertThat(event.get("documentId").asText()).isEqualTo(documentId.toString());
         assertThat(record.key()).isEqualTo("acme");
 

@@ -27,7 +27,15 @@ if ! curl -sf "http://localhost:${HOST_PORT}/health" | grep -q '"status":"UP"'; 
 fi
 
 echo "=== Cutting traffic over to $TARGET ==="
-cp "$DIR/upstream-$TARGET.conf" "$DIR/active.conf"
+# Write-then-rename instead of a direct cp: active.conf is bind-mounted into
+# the nginx container, and rename() is atomic at the filesystem level while
+# an in-place copy is not — nginx reloading mid-write (observed once in
+# testing, over the macOS/colima virtualized bind mount specifically) can
+# read a torn file and fail with "pread() returned only N bytes instead of
+# M". Renaming a fully-written temp file into place means nginx only ever
+# sees the complete old file or the complete new one, never a partial write.
+cp "$DIR/upstream-$TARGET.conf" "$DIR/active.conf.tmp"
+mv "$DIR/active.conf.tmp" "$DIR/active.conf"
 docker exec bluegreen-nginx nginx -s reload
 
 sleep 1

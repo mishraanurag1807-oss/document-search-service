@@ -1,5 +1,6 @@
 package com.example.searchservice.api.cache;
 
+import com.example.searchservice.api.search.SearchFilters;
 import com.example.searchservice.api.web.dto.SearchResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -55,8 +56,11 @@ public class SearchCacheService {
         }
     }
 
-    public String buildKey(String tenantId, String mode, String query, String tag, int page, int size) {
-        String raw = tenantId + ":" + mode + ":" + query + ":" + (tag == null ? "" : tag) + ":" + page + ":" + size;
+    public String buildKey(String tenantId, String mode, String query, SearchFilters filters, int page, int size) {
+        String raw = tenantId + ":" + mode + ":" + query + ":"
+                + nullToEmpty(filters.tag()) + ":" + nullToEmpty(filters.visibleTo()) + ":"
+                + nullToEmpty(filters.principalId()) + ":" + nullToEmpty(filters.role()) + ":"
+                + page + ":" + size;
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hash = digest.digest(raw.getBytes(StandardCharsets.UTF_8));
@@ -68,5 +72,9 @@ public class SearchCacheService {
         } catch (Exception e) {
             return "search:" + raw.hashCode();
         }
+    }
+
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value;
     }
 }

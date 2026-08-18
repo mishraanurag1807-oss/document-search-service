@@ -46,21 +46,30 @@ app:
   version: ${APP_VERSION:v1}
   kafka:
     topic: document-events
-    partitions: 6
+    # 12 partitions locally (bumped from an earlier default of 6) to
+    # demonstrate multi-partition consumer concurrency without
+    # over-provisioning a single-broker dev cluster. This is NOT the
+    # production number: sizing for the assignment's 1M+ events/sec target
+    # is target_throughput / per_partition_throughput, e.g. at a
+    # conservative ~5k msgs/sec/partition (small JSON messages, one
+    # consumer-side ES+embedding write per message) that's ~200 partitions,
+    # spread across a 3+ broker cluster (replication-factor 3,
+    # min.insync.replicas 2) — see PRODUCTION_READINESS.md "Scalability".
+    partitions: 12
     replication-factor: 1
   elasticsearch:
     host: ${ES_HOST:localhost}
     port: ${ES_PORT:9200}
     index: documents
-  qdrant:
-    host: ${QDRANT_HOST:localhost}
-    port: ${QDRANT_PORT:6333}
-    collection: documents
+  embedding:
     vector-size: 32
   rate-limit:
     default-per-second: 20
   search-cache:
     ttl-seconds: 30
+  outbox:
+    poll-interval-ms: 500
+    batch-size: 100
 
 management:
   endpoints:
@@ -86,20 +95,10 @@ resilience4j:
         sliding-window-size: 20
         failure-rate-threshold: 50
         wait-duration-in-open-state: 10s
-      qdrant:
-        sliding-window-size: 20
-        failure-rate-threshold: 50
-        wait-duration-in-open-state: 10s
   retry:
     instances:
       elasticsearch:
         max-attempts: 3
-        wait-duration: 200ms
-      kafkaPublish:
-        max-attempts: 3
-        wait-duration: 200ms
-      qdrant:
-        max-attempts: 2
         wait-duration: 200ms
 
 logging:

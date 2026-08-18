@@ -4,6 +4,7 @@ import com.example.searchservice.api.service.DocumentService;
 import com.example.searchservice.api.web.dto.CreateDocumentRequest;
 import com.example.searchservice.api.web.dto.CreateDocumentResponse;
 import com.example.searchservice.api.web.dto.DocumentResponse;
+import com.example.searchservice.api.web.dto.UpdateDocumentRequest;
 import com.example.searchservice.common.entity.Document;
 import com.example.searchservice.common.tenant.TenantContext;
 import jakarta.validation.Valid;
@@ -36,6 +37,11 @@ public class DocumentController {
     @GetMapping("/{id}")
     public DocumentResponse get(@PathVariable("id") UUID id) {
         return DocumentResponse.from(documentService.get(TenantContext.get(), id));
+    }
+
+    @PatchMapping("/{id}")
+    public DocumentResponse update(@PathVariable("id") UUID id, @RequestBody UpdateDocumentRequest request) {
+        return DocumentResponse.from(documentService.update(TenantContext.get(), id, request));
     }
 
     @DeleteMapping("/{id}")

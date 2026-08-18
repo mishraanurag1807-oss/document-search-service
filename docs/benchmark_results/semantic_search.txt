@@ -14,34 +14,34 @@ Server Hostname:        localhost
 Server Port:            8080
 
 Document Path:          /search?q=revenue%20growth&mode=semantic
-Document Length:        1268 bytes
+Document Length:        1261 bytes
 
 Concurrency Level:      10
-Time taken for tests:   0.175 seconds
+Time taken for tests:   0.176 seconds
 Complete requests:      300
 Failed requests:        299
    (Connect: 0, Receive: 0, Length: 299, Exceptions: 0)
-Total transferred:      411601 bytes
-HTML transferred:       380101 bytes
-Requests per second:    1710.46 [#/sec] (mean)
-Time per request:       5.846 [ms] (mean)
-Time per request:       0.585 [ms] (mean, across all concurrent requests)
-Transfer rate:          2291.76 [Kbytes/sec] received
+Total transferred:      409501 bytes
+HTML transferred:       378001 bytes
+Requests per second:    1705.55 [#/sec] (mean)
+Time per request:       5.863 [ms] (mean)
+Time per request:       0.586 [ms] (mean, across all concurrent requests)
+Transfer rate:          2273.52 [Kbytes/sec] received
 
 Connection Times (ms)
               min  mean[+/-sd] median   max
 Connect:        0    0   0.0      0       0
-Processing:     2    5   2.0      5      13
-Waiting:        2    5   2.0      5      13
-Total:          2    5   2.0      5      13
+Processing:     2    5   2.8      4      24
+Waiting:        1    5   2.7      4      24
+Total:          2    5   2.8      4      24
 
 Percentage of the requests served within a certain time (ms)
-  50%      5
-  66%      6
-  75%      7
+  50%      4
+  66%      5
+  75%      6
   80%      7
   90%      8
-  95%      9
-  98%     10
-  99%     12
- 100%     13 (longest request)
+  95%     10
+  98%     14
+  99%     16
+ 100%     24 (longest request)

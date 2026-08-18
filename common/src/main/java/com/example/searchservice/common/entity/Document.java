@@ -51,6 +51,11 @@ public class Document {
     @Builder.Default
     private List<String> tags = new ArrayList<>();
 
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "document_permissions", joinColumns = @JoinColumn(name = "document_id"))
+    @Builder.Default
+    private List<Permission> permissions = new ArrayList<>();
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     @Builder.Default

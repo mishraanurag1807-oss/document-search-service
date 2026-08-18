@@ -20,7 +20,7 @@ import java.util.Optional;
  * Resolves and validates X-Tenant-Id on every request before any handler
  * runs, so a missing/unknown/deactivated tenant never reaches business
  * logic. This is the first of several tenant-isolation layers: repository
- * queries, Elasticsearch filters, and Qdrant payload filters all also
+ * queries and every Elasticsearch filter all also
  * scope by tenant independently (defense in depth).
  */
 @Component
@@ -40,7 +40,8 @@ public class TenantResolutionFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return path.startsWith("/health") || path.startsWith("/actuator") || path.startsWith("/version");
+        return path.startsWith("/health") || path.startsWith("/actuator") || path.startsWith("/version")
+                || path.startsWith("/admin");
     }
 
     @Override

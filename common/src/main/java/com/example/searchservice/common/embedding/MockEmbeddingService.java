@@ -23,7 +23,7 @@ public class MockEmbeddingService {
 
     private final int vectorSize;
 
-    public MockEmbeddingService(@Value("${app.qdrant.vector-size:32}") int vectorSize) {
+    public MockEmbeddingService(@Value("${app.embedding.vector-size:32}") int vectorSize) {
         this.vectorSize = vectorSize;
     }
 

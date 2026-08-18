@@ -1,21 +1,51 @@
 name: document-search-service
 
 services:
-  postgres:
+  postgres-primary:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: searchdb
       POSTGRES_USER: searchapp
       POSTGRES_PASSWORD: searchapp
+      # Dev-only: sidesteps password/auth setup for the replication role and
+      # for every app connection, consistent with this project's existing
+      # posture (ES security is also disabled locally) — never appropriate
+      # outside a local dev cluster. The replication-specific pg_hba.conf
+      # line is still added explicitly by the init script below rather than
+      # assumed, since "trust" via POSTGRES_HOST_AUTH_METHOD does not, in
+      # general, automatically cover replication connections.
+      POSTGRES_HOST_AUTH_METHOD: trust
+      PGDATA: /var/lib/postgresql/data/pgdata
     ports:
       - "5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata-primary:/var/lib/postgresql/data
+      - ./docker/postgres-primary-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U searchapp -d searchdb"]
       interval: 5s
       timeout: 5s
       retries: 10
+
+  postgres-replica:
+    image: postgres:16-alpine
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata-replica:/var/lib/postgresql/data
+      - ./docker/postgres-replica/entrypoint.sh:/replica-entrypoint.sh:ro
+    entrypoint: ["sh", "/replica-entrypoint.sh"]
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U searchapp -d searchdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
 
   redis:
     image: redis:7-alpine
@@ -66,16 +96,6 @@ services:
       timeout: 5s
       retries: 15
 
-  qdrant:
-    image: qdrant/qdrant:latest
-    ports:
-      - "6333:6333"
-    healthcheck:
-      test: ["CMD-SHELL", "bash -c 'echo -en \"GET /collections HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n\" > /dev/tcp/localhost/6333'"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-
   search-api:
     build:
       context: .
@@ -84,7 +104,7 @@ services:
     ports:
       - "8080:8080"
     environment:
-      DB_HOST: postgres
+      DB_HOST: postgres-primary
       DB_PORT: 5432
       DB_NAME: searchdb
       DB_USER: searchapp
@@ -94,18 +114,14 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       ES_HOST: elasticsearch
       ES_PORT: 9200
-      QDRANT_HOST: qdrant
-      QDRANT_PORT: 6333
     depends_on:
-      postgres:
+      postgres-primary:
         condition: service_healthy
       redis:
         condition: service_healthy
       kafka:
         condition: service_healthy
       elasticsearch:
-        condition: service_healthy
-      qdrant:
         condition: service_healthy
 
   indexer-worker:
@@ -116,27 +132,29 @@ services:
     ports:
       - "8081:8081"
     environment:
-      DB_HOST: postgres
+      DB_HOST: postgres-primary
       DB_PORT: 5432
+      # Read-only path (thin-event document fetch) — see ReplicaDataSourceConfig.
+      DB_REPLICA_HOST: postgres-replica
+      DB_REPLICA_PORT: 5432
       DB_NAME: searchdb
       DB_USER: searchapp
       DB_PASSWORD: searchapp
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       ES_HOST: elasticsearch
       ES_PORT: 9200
-      QDRANT_HOST: qdrant
-      QDRANT_PORT: 6333
     depends_on:
-      postgres:
+      postgres-primary:
+        condition: service_healthy
+      postgres-replica:
         condition: service_healthy
       kafka:
         condition: service_healthy
       elasticsearch:
         condition: service_healthy
-      qdrant:
-        condition: service_healthy
       search-api:
         condition: service_started
 
 volumes:
-  pgdata:
+  pgdata-primary:
+  pgdata-replica:

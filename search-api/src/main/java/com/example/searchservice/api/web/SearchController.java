@@ -1,5 +1,6 @@
 package com.example.searchservice.api.web;
 
+import com.example.searchservice.api.search.SearchFilters;
 import com.example.searchservice.api.search.SearchOrchestrator;
 import com.example.searchservice.api.web.dto.SearchResponse;
 import com.example.searchservice.common.tenant.TenantContext;
@@ -21,10 +22,14 @@ public class SearchController {
             @RequestParam("q") String query,
             @RequestParam(value = "mode", defaultValue = "keyword") String mode,
             @RequestParam(value = "tag", required = false) String tag,
+            @RequestParam(value = "visibleTo", required = false) String visibleTo,
+            @RequestParam(value = "principalId", required = false) String principalId,
+            @RequestParam(value = "role", required = false) String role,
             @RequestParam(value = "page", defaultValue = "0") int page,
             @RequestParam(value = "size", defaultValue = "10") int size
     ) {
         int cappedSize = Math.min(size, 100);
-        return searchOrchestrator.search(TenantContext.get(), query, mode, tag, Math.max(page, 0), Math.max(cappedSize, 1));
+        SearchFilters filters = new SearchFilters(tag, visibleTo, principalId, role);
+        return searchOrchestrator.search(TenantContext.get(), query, mode, filters, Math.max(page, 0), Math.max(cappedSize, 1));
     }
 }

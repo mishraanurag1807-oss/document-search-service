@@ -19,30 +19,30 @@ Document Path:          /search?q=revenue%20growth
 Document Length:        3319 bytes
 
 Concurrency Level:      20
-Time taken for tests:   0.266 seconds
+Time taken for tests:   0.357 seconds
 Complete requests:      500
 Failed requests:        0
 Total transferred:      1712000 bytes
 HTML transferred:       1659500 bytes
-Requests per second:    1880.85 [#/sec] (mean)
-Time per request:       10.633 [ms] (mean)
-Time per request:       0.532 [ms] (mean, across all concurrent requests)
-Transfer rate:          6289.10 [Kbytes/sec] received
+Requests per second:    1399.01 [#/sec] (mean)
+Time per request:       14.296 [ms] (mean)
+Time per request:       0.715 [ms] (mean, across all concurrent requests)
+Transfer rate:          4677.93 [Kbytes/sec] received
 
 Connection Times (ms)
               min  mean[+/-sd] median   max
-Connect:        0    0   0.0      0       0
-Processing:     3   10   3.6     10      24
-Waiting:        3   10   3.5      9      24
-Total:          3   10   3.6     10      25
+Connect:        0    0   0.1      0       2
+Processing:     3   14   7.4     12      43
+Waiting:        3   13   7.3     12      43
+Total:          3   14   7.4     12      43
 
 Percentage of the requests served within a certain time (ms)
-  50%     10
-  66%     11
-  75%     12
-  80%     13
-  90%     15
-  95%     17
-  98%     21
-  99%     23
- 100%     25 (longest request)
+  50%     12
+  66%     15
+  75%     17
+  80%     18
+  90%     23
+  95%     32
+  98%     37
+  99%     40
+ 100%     43 (longest request)

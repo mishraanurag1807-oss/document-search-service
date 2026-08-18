@@ -12,7 +12,7 @@ import java.util.Map;
  * Plain /health endpoint (distinct from /actuator/health) that surfaces the
  * same aggregated status the assignment spec asks for directly, combining
  * Postgres/Redis (built-in Boot indicators) with the custom Elasticsearch,
- * Kafka, and Qdrant indicators above.
+ * Kafka indicators above.
  */
 @RestController
 public class HealthController {

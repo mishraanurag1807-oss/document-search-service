@@ -8,6 +8,7 @@ import java.util.List;
 public record CreateDocumentRequest(
         @NotBlank @Size(max = 1024) String title,
         @NotBlank String content,
-        List<String> tags
+        List<String> tags,
+        List<PermissionRequest> permissions
 ) {
 }

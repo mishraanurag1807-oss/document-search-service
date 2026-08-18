@@ -14,34 +14,34 @@ Server Hostname:        localhost
 Server Port:            8080
 
 Document Path:          /search?q=report&tag=bench
-Document Length:        1701 bytes
+Document Length:        1691 bytes
 
 Concurrency Level:      20
-Time taken for tests:   0.112 seconds
+Time taken for tests:   0.108 seconds
 Complete requests:      300
 Failed requests:        299
    (Connect: 0, Receive: 0, Length: 299, Exceptions: 0)
-Total transferred:      541501 bytes
-HTML transferred:       510001 bytes
-Requests per second:    2669.87 [#/sec] (mean)
-Time per request:       7.491 [ms] (mean)
-Time per request:       0.375 [ms] (mean, across all concurrent requests)
-Transfer rate:          4706.18 [Kbytes/sec] received
+Total transferred:      538501 bytes
+HTML transferred:       507001 bytes
+Requests per second:    2779.32 [#/sec] (mean)
+Time per request:       7.196 [ms] (mean)
+Time per request:       0.360 [ms] (mean, across all concurrent requests)
+Transfer rate:          4871.96 [Kbytes/sec] received
 
 Connection Times (ms)
               min  mean[+/-sd] median   max
 Connect:        0    0   0.1      0       0
-Processing:     1    6   1.9      6      22
-Waiting:        1    6   1.9      6      22
-Total:          1    6   1.9      6      22
+Processing:     2    5   2.1      5      27
+Waiting:        2    5   2.0      5      27
+Total:          2    5   2.1      5      27
 
 Percentage of the requests served within a certain time (ms)
-  50%      6
-  66%      7
-  75%      7
-  80%      7
+  50%      5
+  66%      6
+  75%      6
+  80%      6
   90%      8
-  95%      9
+  95%      8
   98%     10
-  99%     10
- 100%     22 (longest request)
+  99%     12
+ 100%     27 (longest request)

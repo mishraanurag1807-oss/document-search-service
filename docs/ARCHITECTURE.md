@@ -4,56 +4,61 @@
 
 Two independently-scalable Spring Boot services share a `common` module (JPA entities, Kafka event schema, tenant context, the mock embedding generator):
 
-- **search-api** — the public REST surface. Owns writes (validate → persist → publish) and reads (cache → Elasticsearch/Qdrant).
-- **indexer-worker** — a Kafka consumer group that turns write events into search-index updates (Elasticsearch + Qdrant), asynchronously and independently scalable from the API tier.
+- **search-api** — the public REST surface. Owns writes (validate → persist → write an outbox row, same transaction) and reads (cache → Elasticsearch, which now serves keyword, semantic, and hybrid search from a single index).
+- **indexer-worker** — a Kafka consumer group that turns thin change-notification events into search-index updates (Elasticsearch), asynchronously and independently scalable from the API tier. Reads current document state from a Postgres **read replica**; writes (status flips) go to the **primary**.
 
 ```mermaid
 flowchart LR
     client[Client] -->|X-Tenant-Id header| api[search-api]
 
-    api -->|write path| pg[(PostgreSQL<br/>system of record)]
-    api -->|publish event| kafka[[Kafka<br/>document-events]]
+    api -->|write + outbox row, same txn| pg[(Postgres primary<br/>system of record)]
+    relay[OutboxRelay] -->|poll| pg
+    relay -->|publish thin event| kafka[[Kafka<br/>document-events]]
     api -->|cache-aside| redis[(Redis)]
-    api -->|keyword search| es[(Elasticsearch)]
-    api -->|semantic search| qdrant[(Qdrant)]
+    api -->|keyword/semantic/hybrid| es[(Elasticsearch<br/>text + dense_vector)]
 
-    kafka -->|consume| worker[indexer-worker]
-    worker -->|index| es
-    worker -->|upsert vector| qdrant
+    pg -->|streaming replication| replica[(Postgres replica)]
+
+    kafka -->|consume, 12-way concurrency| worker[indexer-worker]
+    worker -->|fetch current state| replica
+    worker -->|index / partial update| es
     worker -->|status update| pg
     worker -.->|exhausted retries| dlt[[document-events.DLT]]
 ```
 
-Both services scale horizontally: search-api behind a load balancer (stateless — rate-limit counters and cache live in Redis, not in-process), indexer-worker by adding consumers to the `search-indexer` Kafka consumer group (bounded by the topic's partition count, 6 by default).
+Both services scale horizontally: search-api behind a load balancer (stateless — rate-limit counters and cache live in Redis, not in-process), indexer-worker by adding consumers to the `search-indexer` Kafka consumer group (bounded by the topic's partition count).
 
 ## 2. Data flow
 
-**Indexing (write path)** — `POST /documents`:
+**Write path** — `POST /documents` (and `PATCH /documents/{id}`):
 
 ```mermaid
 sequenceDiagram
     participant C as Client
     participant A as search-api
-    participant P as Postgres
+    participant P as Postgres primary
+    participant R as OutboxRelay
     participant K as Kafka
     participant W as indexer-worker
+    participant PR as Postgres replica
     participant E as Elasticsearch
-    participant Q as Qdrant
 
     C->>A: POST /documents (X-Tenant-Id)
-    A->>P: INSERT document (status=PENDING)
-    A->>K: publish DocumentIndexEvent (key=tenantId)
+    A->>P: INSERT document + INSERT outbox row (one transaction)
     A-->>C: 202 Accepted {id, status: PENDING}
+    R->>P: poll document_outbox (every 500ms)
+    R->>K: publish thin event {documentId, tenantId, actionType}
+    R->>P: delete outbox row (after Kafka ack)
     K->>W: consume event
-    W->>E: index document (tenantId filter field)
-    W->>Q: upsert embedding (payload.tenantId)
+    W->>PR: SELECT current document + tags + permissions
+    W->>E: full index (CREATE/CONTENT_UPDATED) or partial update (METADATA_UPDATED)
     W->>P: UPDATE status=INDEXED
     Note over W,K: on failure: retry x3 with backoff,<br/>then publish to DLT → status=FAILED
 ```
 
-The client gets an immediate 202 once Postgres durably has the document; indexing into the search layer happens after, typically within a second under normal load.
+Why an outbox instead of publishing to Kafka directly from the request thread (what an earlier version of this did): a direct publish is two separate operations — the Postgres commit and the Kafka send — with no transaction spanning both. If the send fails after the commit, the document is durably `PENDING` with nothing that will ever retry it. Writing an outbox row in the *same* transaction as the document makes "the write happened" and "an event will eventually be published" atomic; `OutboxRelay` is the only thing that talks to Kafka on the write path, and it only deletes a row after Kafka accepts it. See §5 for how the relay's own failure mode stays correct.
 
-**Search (read path)** — `GET /search?q=...`:
+**Search (read path)** — `GET /search?q=...&mode=...`:
 
 ```mermaid
 sequenceDiagram
@@ -61,20 +66,21 @@ sequenceDiagram
     participant A as search-api
     participant R as Redis
     participant E as Elasticsearch
-    participant Q as Qdrant
 
-    C->>A: GET /search?q=&mode=&tenant
-    A->>R: GET cache key (tenant:mode:query:page:size)
+    C->>A: GET /search?q=&mode=&tag=&visibleTo=&tenant
+    A->>R: GET cache key (tenant:mode:query:filters:page:size)
     alt cache hit
         R-->>A: cached SearchResponse
     else cache miss
         alt mode=keyword (default)
-            A->>E: bool query (must: multi_match, filter: term tenantId)
+            A->>E: bool query (must: multi_match, filter: tenantId + ACL filters)
         else mode=semantic
-            A->>Q: vector search, filter payload.tenantId
+            A->>E: knn query (native dense_vector kNN, filter: tenantId + ACL filters)
         else mode=hybrid
-            A->>E: keyword leg
-            A->>Q: semantic leg
+            par concurrently
+                A->>E: keyword leg
+                A->>E: knn leg
+            end
             Note over A: reciprocal rank fusion
         end
         A->>R: SET cache key (TTL 30s)
@@ -86,60 +92,101 @@ sequenceDiagram
 
 | Store | Role | Why |
 |---|---|---|
-| **PostgreSQL** | System of record for document metadata + tenant registry | Strong consistency for the write path and `GET /documents/{id}`; relational integrity between tenants and documents; mature operational tooling (backups, replicas). |
-| **Elasticsearch** | Full-text search index | Purpose-built inverted index, BM25 relevance, fuzzy matching, highlighting, horizontal sharding for 10M+ documents. |
-| **Qdrant** | Vector index for semantic search | Purpose-built ANN index (HNSW), payload filtering for tenant isolation, decoupled from the keyword engine so either can be swapped independently. |
+| **PostgreSQL** | System of record for document metadata + tenant registry | Strong consistency for the write path and `GET /documents/{id}`; relational integrity between tenants and documents; mature operational tooling (backups, replicas, native partitioning). |
+| **Elasticsearch** | Full-text search index *and* vector index | Purpose-built inverted index (BM25, fuzzy matching, highlighting, aggregations) plus native `dense_vector`/kNN support — one system for keyword, semantic, and hybrid search. See §9 for why this replaced a separate Qdrant deployment. |
 | **Redis** | Search-result cache + rate-limit counters | Sub-millisecond reads, TTL-based eviction, shared state across horizontally-scaled search-api replicas. |
 | **Kafka** | Event backbone between write path and indexing | Durable, ordered (per-tenant, via partition key), replayable — decouples the write path's latency from indexing latency and absorbs indexing backpressure. |
-
-This is intentionally polyglot: each store does the one thing it's best at, rather than forcing Postgres to also be the search engine (its full-text search doesn't scale relevance/ranking the way a dedicated engine does at this document volume) or forcing Elasticsearch to be the transactional source of truth (it isn't ACID and isn't the right place to enforce referential integrity).
 
 ## 4. API design
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/documents` | Index a new document (returns 202, async indexing) |
-| `GET` | `/search?q=&mode=&tag=&page=&size=` | Search (`mode`: `keyword` default, `semantic`, `hybrid`); fuzzy matching + highlighting on the keyword path; `tag` drills into a facet value; response always includes `facets.tags` counts (see below) |
-| `GET` | `/documents/{id}` | Retrieve document metadata + status |
+| `POST` | `/documents` | Create a document (returns 202, async indexing); optional `permissions: [{principalId, role}]` |
+| `PATCH` | `/documents/{id}` | Partial update (title/content/tags/permissions, all optional) — see §6 for how the emitted event differs by what changed |
+| `GET` | `/documents/{id}` | Retrieve document metadata + status (reads the **primary** — see §7) |
 | `DELETE` | `/documents/{id}` | Soft-delete + remove from search index |
-| `GET` | `/health` | Aggregated dependency health (Postgres, Redis, Elasticsearch, Kafka, Qdrant) |
+| `GET` | `/search?q=&mode=&tag=&visibleTo=&principalId=&role=&page=&size=` | Search — see §8 for the filter semantics |
+| `POST` | `/admin/reindex` | Bootstrap/backfill: replay a tenant's documents (optionally time-windowed) through the outbox pipeline — see §10 |
+| `GET` | `/health` | Aggregated dependency health |
 | `GET` | `/version` | Which deployment (blue/green) served the request — see `docs/blue_green/` |
 
-All endpoints except `/health` and `/version` require `X-Tenant-Id`. Full request/response examples: [`curl_examples.sh`](curl_examples.sh).
-
-**Faceted search**: every keyword/hybrid `GET /search` response includes a `facets.tags` array (`{value, count}` per tag, from an Elasticsearch terms aggregation over the query's matched set), and an optional `&tag=` param filters results to just that facet value — the standard facet-then-drill-down pattern. Semantic-only search has no facets (Qdrant isn't queried for aggregate tag counts here; out of scope for the mock-embedding prototype).
+All endpoints except `/health`, `/version`, and `/admin/*` require `X-Tenant-Id`. `/admin/*` isn't tenant-scoped (an operator recovering a dropped index isn't acting as any one tenant) and in production would sit behind its own service-credential authz, not built here — see `PRODUCTION_READINESS.md`. Full request/response examples: [`curl_examples.sh`](curl_examples.sh).
 
 ## 5. Consistency model
 
-- **Writes to Postgres are strongly consistent**: once `POST /documents` returns 202, `GET /documents/{id}` immediately reflects it (status `PENDING`).
-- **The search index is eventually consistent**: a document is not searchable until indexer-worker processes its Kafka event — typically sub-second, bounded by consumer lag. This is a deliberate trade-off: synchronous dual-writes to Postgres *and* Elasticsearch in the request path would tie search-api's write latency to Elasticsearch's, and a partial failure (Postgres commits, ES write fails) would leave the two stores silently inconsistent with no recovery path. The async pipeline makes that failure mode explicit (`status=FAILED`, message on the DLT) instead of invisible.
-- **`status=INDEXED` means "accepted," not "searchable this instant"**: indexer-worker calls Elasticsearch's index API, then Qdrant's, then flips the Postgres status — all three of those steps can complete faster than Elasticsearch's default 1s `refresh_interval`, so a query fired in the same instant `status` flips to `INDEXED` can still miss the document for up to ~1s. (Qdrant has no equivalent delay — points are searchable immediately after upsert — which is why `mode=semantic`/`hybrid` can find a document that `mode=keyword` briefly can't.) A production system with a tighter freshness requirement would either poll/query with `refresh=wait_for` on the specific write (throughput cost, only for cases that need it) or treat "indexed" purely as a write-acceptance signal and let clients tolerate the sub-second staleness window, which is what this prototype does — `curl_examples.sh` adds a short buffer after the status check specifically to avoid flaking on this.
-- **Trade-off accepted**: a document is briefly invisible to search after creation. For a search product this is normal (every major search engine works this way); it would not be acceptable for, e.g., a payments ledger.
+- **Writes to Postgres are strongly consistent**: once `POST /documents` returns 202, `GET /documents/{id}` immediately reflects it (status `PENDING`) — reading the **primary**, not the replica (see §7).
+- **The search index is eventually consistent**: a document is not searchable until indexer-worker processes its event — typically sub-second, bounded by outbox poll interval (500ms) + consumer lag.
+- **`status=INDEXED` means "accepted," not "searchable this instant"**: Elasticsearch's default 1s `refresh_interval` means a write can be accepted before it's visible to the next query. `curl_examples.sh` adds a short buffer after the status check specifically to avoid flaking on this.
+- **Outbox relay failure mode**: at-least-once delivery. If the relay crashes between a successful Kafka send and deleting the outbox row, the row gets republished on the next poll. This is safe because indexer-worker's writes are idempotent upserts keyed by document id — reprocessing the same event twice is a no-op. This whole write→index chain (Postgres write → outbox → Kafka → ES index → status flip, with retry+DLT as the failure branch) is, by name, a lightweight **choreographed saga**: each step proceeds on success, and the chain's compensating action on exhausted failure is `status=FAILED`, not a rollback of earlier steps (which, this being search-index building rather than a financial transaction, don't need compensating).
 
-## 6. Caching strategy
+## 6. Thin events and the ActionType-driven index cost
 
-- `GET /search` responses are cached in Redis, keyed by `sha256(tenantId:mode:query:tag:page:size)`, TTL 30s (`app.search-cache.ttl-seconds`).
-- **No active invalidation on write** — a newly indexed document may not appear in a cached search result for up to the TTL window. This is a conscious prototype simplification; production hardening would add either a short TTL tuned to the freshness SLA (current approach) or tenant-scoped cache-key versioning bumped on write (more complex, avoids any staleness window).
-- Rate-limit counters also live in Redis (see §7) — a separate concern from search caching but the same store, since both want sub-millisecond shared state across replicas.
+`DocumentIndexEvent` carries `{documentId, tenantId, actionType, occurredAt}` — not the document's title/content/tags. This is deliberate, not a size optimization alone: a "fat" event carrying content directly can go stale if two updates to the same document race (an older queued event can overwrite a newer one). indexer-worker instead fetches *current* state from the replica when it processes the event, which is self-correcting regardless of event ordering. The cost is a Postgres read per event — which is exactly why that read goes to a replica, not the primary (§7).
 
-## 7. Multi-tenancy approach
+`actionType` exists to let indexer-worker skip work it doesn't need:
+
+| actionType | When | What indexer-worker does |
+|---|---|---|
+| `CREATE` / `CONTENT_UPDATED` | title or content changed | Full ES reindex, including recomputing the embedding |
+| `METADATA_UPDATED` | only tags/permissions changed | Cheap ES **partial update** (`_update` doc-merge) — title, content, and the embedding vector are never touched |
+| `DELETE` | soft-delete | Remove from ES |
+
+A tags-only edit (e.g. re-labeling a document) never re-runs embedding computation or reindexes the analyzed text fields under this scheme — only `CONTENT_UPDATED` does. `BootstrapService` (§10) always emits `CONTENT_UPDATED`, since a recovery replay can't assume the ES document already exists to merge into.
+
+## 7. Database: partitioning and read replica
+
+**Partitioning**: `documents` is hash-partitioned by `tenant_id` (8 partitions). At 10M+ documents, a single unpartitioned table's indexes stop fitting comfortably in memory and autovacuum cost scales with total table size regardless of how narrow a query's tenant scope is; hash partitioning spreads rows (and their per-partition indexes) across physically separate tables, and every query already carries a `tenant_id` predicate, so the planner prunes to one partition per query for free.
+
+Postgres requires the partition key to be part of *every* unique constraint on a partitioned table — not just the primary key, discovered directly when a plain `UNIQUE(id)` (added so child tables could FK to `id` alone) was rejected with "unique constraint on partitioned table must include all partitioning columns". The PK is therefore `(id, tenant_id)`. The JPA entity still maps `id` alone as its `@Id` (Hibernate's `ddl-auto=validate` checks column existence/types, not exact constraint shape, so this needed no Java-side change) — but it does mean `document_tags`/`document_permissions` can't have a simple `document_id REFERENCES documents(id)` FK (that would need a unique constraint on `id` alone). The fully-correct fix is a composite FK carrying `tenant_id` into every child row; skipped here because documents are only ever soft-deleted, never hard-deleted, so the `ON DELETE CASCADE` that FK would have provided is dead code in this system as it stands — `document_id` is a plain indexed column with referential integrity maintained at the application layer instead. See the migration file for the full comment.
+
+**Read replica**: indexer-worker's thin-event fetch (§6) reads from a Postgres **streaming replica**, not the primary — real `pg_basebackup`-based async replication (see `docker/postgres-replica/entrypoint.sh`), not a placeholder. This is a deliberate CQRS-shaped split:
+
+- **search-api's writes and its `GET /documents/{id}`** always go to the **primary** — the latter deliberately, because it must reflect a write that was just accepted with strong consistency; reading a replica there would reintroduce a staleness window on top of the one already accepted for search.
+- **indexer-worker's status-flip writes** go to the primary (replicas are read-only by construction in Postgres — this is a real safety net, not just a limitation: a bug that tried to write to the replica fails loudly instead of corrupting anything).
+- **indexer-worker's thin-event document fetch** goes to the **replica**, and is the one place in the system that deliberately tolerates replication lag — its whole job is already eventually-consistent index building, so a few extra milliseconds of lag on top of that doesn't change the system's consistency story. `DocumentEventConsumer.fetchSnapshot` retries with backoff if the replica hasn't caught up yet, absorbing ordinary lag instead of treating it as a poison message.
+
+Implementation-wise, indexer-worker runs two separate `DataSource` beans (see `ReplicaDataSourceConfig`) — a `@Primary` one backing the existing JPA `DocumentRepository`, and a second, explicitly-qualified one backing a plain-JDBC `ReplicaDocumentReader`. This needed to be done carefully: several of Spring Boot's auto-configurations that depend on `DataSource` (`JdbcTemplateAutoConfiguration` among them) are conditioned on there being a single unambiguous candidate, and adding a second unqualified `DataSource` bean would have silently disabled them rather than erring loudly.
+
+## 8. Search: modes, caching, and faceted/ACL filtering
+
+- `GET /search` responses are cached in Redis, keyed by `sha256(tenantId:mode:query:tag:visibleTo:principalId:role:page:size)`, TTL 30s. No active invalidation on write — a conscious prototype simplification (see `PRODUCTION_READINESS.md`).
+- **Faceted search**: every keyword/hybrid response includes `facets.tags` (an Elasticsearch terms aggregation), and `&tag=` filters into one value.
+- **ACL filtering — the nested field trade-off**: `permissions` (`{principalId, role}` per grant) is mapped Elasticsearch `nested`, not a plain object array. A plain array would let `principalId=A&role=editor` incorrectly match a document where A only has `role=viewer` and some *other* principal has `role=editor` — Elasticsearch flattens object-array fields, losing the association between a principalId and its own role. `nested` keeps each grant as its own indexed unit, preserving that association — at a real cost: nested objects are stored as separate hidden Lucene documents joined back at query time, more expensive than a flat filter. The arrangement: a flattened top-level `viewerPrincipalIds` keyword field (deduped principalIds from all grants, any role) serves the *common* query — "can this principal see the document at all" — with a cheap term filter (`&visibleTo=`); the nested query on `permissions` is reserved for the *rarer*, precise query — "does this principal specifically have this exact role" (`&principalId=&role=`). Verified end-to-end: a viewer-only grant matches `visibleTo` but correctly fails a `role=editor` nested query for the same principal.
+- **Semantic/hybrid search** hits Elasticsearch's native `knn` query against a `dense_vector` field — see §9.
+
+## 9. Why Elasticsearch-native vectors instead of Qdrant
+
+An earlier version of this system ran Qdrant alongside Elasticsearch for semantic search. Revisited under scrutiny: Elasticsearch 8.x+ has native `dense_vector` + kNN search, which meant running a second, dedicated vector database bought two real costs without a matching benefit here — two systems to operate/monitor/tune instead of one, and a concrete latency bug: the original hybrid-mode implementation called Elasticsearch and Qdrant *sequentially*, so hybrid latency was `keyword_latency + semantic_latency` instead of `max(keyword_latency, semantic_latency)`.
+
+Qdrant (or any dedicated vector database) earns its keep when vector search needs to scale independently of text search at a very different QPS/resource profile, when a workload needs vector-DB-specific features Elasticsearch doesn't match as well, or when an organization already standardizes on it elsewhere. None of those apply to this system's actual shape, so semantic search now runs as a `knn` query against the same `documents` index, and `SearchOrchestrator.hybridSearch` fires the keyword and kNN legs concurrently (`CompletableFuture`s on a dedicated executor) rather than sequentially, closing the latency gap directly.
+
+The mock embedding (`MockEmbeddingService`, unchanged) still applies — see §11.
+
+## 10. Bootstrap / backfill
+
+`POST /admin/reindex` (`{tenantId, fromUpdatedAt?, toUpdatedAt?}`) replays every non-deleted document in the window through the exact same outbox → Kafka → indexer-worker pipeline normal writes use, rather than a bespoke recovery script. This is the answer to "the ES index got dropped," "a mapping changed," or "a bug corrupted some documents' index state" — there was previously no recovery path except manual SQL. It always emits `CONTENT_UPDATED` (forcing a full reindex, since a `METADATA_UPDATED` partial update would wrongly assume the ES document already exists), and explicitly skips soft-deleted documents — an earlier version didn't, and a live end-to-end test caught it: a bootstrap replay was resurrecting a deleted document into search results by reindexing it unconditionally. Both `BootstrapService` (skips at the source) and `DocumentEventConsumer` (checks `status` before indexing, regardless of caller) now guard against this — deliberate defense in depth, not redundancy.
+
+## 11. Kafka: partitioning and consumer concurrency
+
+`document-events`, 12 partitions locally, keyed by `tenantId` (so one tenant's events are strictly ordered). indexer-worker runs with `ConcurrentKafkaListenerContainerFactory` concurrency set to the partition count — Spring spins up that many consumer threads in-process, one per partition. This is **partition-level** parallelism, which preserves the per-tenant ordering guarantee (a thread owns whole partitions, never interleaving two events for the same tenant); it's a different, safer choice than handing records from a single poll to a shared worker thread pool, which would need its own re-sharding by key to avoid breaking that guarantee. The single-partition DLT topic gets its own factory with concurrency=1, rather than sharing the main factory and idling 11 unused consumer threads.
+
+12 partitions is a local demo number, not a production one. Sizing for the assignment's 1M+ events/sec target is `target_throughput / per_partition_throughput` — at a conservative ~5k msgs/sec/partition (small JSON messages, one consumer-side ES write per message) that's roughly 200 partitions, spread across a 3+ broker cluster (replication-factor 3, `min.insync.replicas` 2). See `PRODUCTION_READINESS.md` for the full sizing discussion.
+
+Failed indexing attempts retry 3× with backoff, then land on `document-events.DLT`, consumed by a second listener that marks the document `FAILED` in Postgres.
+
+## 12. Multi-tenancy approach
 
 Enforced independently at every layer (defense in depth — a bug in any single layer doesn't leak data):
 
 1. **Ingress**: `TenantResolutionFilter` validates `X-Tenant-Id` against the `tenants` table before any handler runs; missing/unknown/inactive tenants are rejected with 400/403.
-2. **Postgres**: every repository method is tenant-scoped (`findByIdAndTenantId`, never a bare `findById` reachable from a controller).
-3. **Elasticsearch**: every query has a mandatory `term` filter on `tenantId` — not optional, not added conditionally.
-4. **Qdrant**: every vector search has a mandatory payload filter on `tenantId`.
-5. **Rate limiting**: per-tenant, in Redis, so one noisy tenant can't starve others.
+2. **Postgres**: every repository method is tenant-scoped (`findByIdAndTenantId`, never a bare `findById` reachable from a controller); the hash-partitioning in §7 physically segments tenant data at the storage layer too.
+3. **Elasticsearch**: every query has a mandatory `term` filter on `tenantId` — not optional, not added conditionally — applied identically across keyword, kNN, and hybrid modes.
+4. **Rate limiting**: per-tenant, in Redis, so one noisy tenant can't starve others.
 
-**Production hardening path** (not done in this prototype, called out here deliberately): Postgres row-level security (RLS) policies as a second enforcement layer independent of application code; per-tenant Elasticsearch indices (or index-per-tenant-tier) once tenant count/volume justifies the operational overhead, trading isolation strength for operational simplicity at the current single-shared-index approach.
+**Production hardening path** (not done in this prototype, called out here deliberately): Postgres row-level security (RLS) as a second, DB-enforced layer independent of application code; per-tenant Elasticsearch indices once tenant count/volume justifies the operational overhead.
 
-## 8. Message queue usage
+## 13. Known limitations of the prototype (see also `PRODUCTION_READINESS.md`)
 
-Kafka topic `document-events` (6 partitions, keyed by `tenantId` so one tenant's events are strictly ordered). Used for exactly one thing: decoupling the write path from indexing. `indexer-worker` runs as consumer group `search-indexer`; adding replicas increases indexing throughput up to the partition count. Failed indexing attempts retry 3× with backoff, then land on `document-events.DLT`, which a second listener consumes to mark the document `FAILED` in Postgres — so a poison message degrades one document's status instead of blocking the partition indefinitely.
-
-## 9. Known limitations of the prototype (see also `PRODUCTION_READINESS.md`)
-
-- **Qdrant embeddings are a deterministic mock** (SHA-256-seeded pseudo-random unit vector), not a real embedding model — it proves the indexing/query wiring end-to-end but similar text does not map to nearby vectors the way a real model would. Swapping in a real model (hosted API or local sentence-transformers) is a drop-in replacement for `MockEmbeddingService`.
-- Elasticsearch and Qdrant run single-node in `docker-compose.yml` (dev-only; no security, no replicas).
-- No outbox pattern for the Postgres→Kafka publish — if the Kafka publish fails after the Postgres commit, the document stays `PENDING` until manually replayed (a transactional outbox with a relay poller is the standard production fix, noted but not implemented here for scope).
+- **Embeddings are a deterministic mock** (SHA-256-seeded pseudo-random unit vector), not a real embedding model — it proves the indexing/query wiring end-to-end but similar text does not map to nearby vectors the way a real model would. Swapping in a real model is a drop-in replacement for `MockEmbeddingService`, used identically at index time and query time.
+- Elasticsearch and both Postgres instances run single-node/single-replica in `docker-compose.yml` (dev-only; no ES security, no multi-node Postgres failover, no synchronous replication — the replica is async, so a primary failure can lose the last few transactions not yet streamed).
+- `/admin/reindex` has no authz — anyone who can reach search-api can trigger a reindex for any tenant. Noted in §4; not built (there's no authn/authz on this prototype at all yet — see `PRODUCTION_READINESS.md` → Security).
