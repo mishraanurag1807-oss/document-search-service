@@ -58,8 +58,7 @@ app:
     partitions: 12
     replication-factor: 1
   elasticsearch:
-    host: ${ES_HOST:localhost}
-    port: ${ES_PORT:9200}
+    hosts: ${ES_HOSTS:localhost:9200}
     index: documents
   embedding:
     vector-size: 32
@@ -84,6 +83,16 @@ management:
       enabled: true
 
 resilience4j:
+  bulkhead:
+    instances:
+      elasticsearch:
+        # SEMAPHORE (not thread-pool) bulkhead: caps concurrent ES calls at
+        # 50 without adding a second thread pool to hand off to (which would
+        # add its own queuing/latency complexity) — it just makes the 51st
+        # concurrent caller fail fast with a BulkheadFullException (mapped
+        # to a 503 by GlobalExceptionHandler) instead of piling up.
+        max-concurrent-calls: 50
+        max-wait-duration: 0
   circuitbreaker:
     instances:
       elasticsearch:

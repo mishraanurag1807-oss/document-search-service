@@ -10,13 +10,25 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.Arrays;
+
+/**
+ * Configured with every node in the cluster — see search-api's
+ * ElasticsearchConfig (identical rationale) for why this isn't just node 1.
+ */
 @Configuration
 public class ElasticsearchConfig {
 
     @Bean(destroyMethod = "close")
-    public RestClient elasticsearchRestClient(@Value("${app.elasticsearch.host}") String host,
-                                               @Value("${app.elasticsearch.port}") int port) {
-        return RestClient.builder(new HttpHost(host, port, "http")).build();
+    public RestClient elasticsearchRestClient(@Value("${app.elasticsearch.hosts}") String hosts) {
+        HttpHost[] httpHosts = Arrays.stream(hosts.split(","))
+                .map(String::trim)
+                .map(hostPort -> {
+                    String[] parts = hostPort.split(":");
+                    return new HttpHost(parts[0], Integer.parseInt(parts[1]), "http");
+                })
+                .toArray(HttpHost[]::new);
+        return RestClient.builder(httpHosts).build();
     }
 
     @Bean(destroyMethod = "close")

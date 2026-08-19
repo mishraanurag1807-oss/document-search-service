@@ -66,6 +66,8 @@ public class ElasticsearchIndexService {
         String body = """
                 {
                   "settings": {
+                    "number_of_shards": 3,
+                    "number_of_replicas": 1,
                     "analysis": {
                       "filter": {
                         "synonym_filter": {
@@ -122,7 +124,7 @@ public class ElasticsearchIndexService {
                 """.formatted(vectorSize);
 
         client.indices().create(c -> c.index(index).withJson(new StringReader(body)));
-        log.info("Created Elasticsearch index '{}' (nested permissions, dense_vector embedding, typeahead, synonyms)", index);
+        log.info("Created Elasticsearch index '{}' (3 shards x 1 replica across the cluster, nested permissions, dense_vector embedding, typeahead, synonyms)", index);
     }
 
     /** Full index (replace): used for CREATE and CONTENT_UPDATED — recomputes the embedding. */

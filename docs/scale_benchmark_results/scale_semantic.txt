@@ -1,0 +1,47 @@
+This is ApacheBench, Version 2.3 <$Revision: 1913912 $>
+Copyright 1996 Adam Twiss, Zeus Technology Ltd, http://www.zeustech.net/
+Licensed to The Apache Software Foundation, http://www.apache.org/
+
+Benchmarking localhost (be patient)
+Completed 100 requests
+Completed 200 requests
+Completed 300 requests
+Finished 300 requests
+
+
+Server Software:        
+Server Hostname:        localhost
+Server Port:            8080
+
+Document Path:          /search?q=revenue&mode=semantic
+Document Length:        1282 bytes
+
+Concurrency Level:      10
+Time taken for tests:   0.737 seconds
+Complete requests:      300
+Failed requests:        299
+   (Connect: 0, Receive: 0, Length: 299, Exceptions: 0)
+Total transferred:      415801 bytes
+HTML transferred:       384301 bytes
+Requests per second:    406.91 [#/sec] (mean)
+Time per request:       24.575 [ms] (mean)
+Time per request:       2.458 [ms] (mean, across all concurrent requests)
+Transfer rate:          550.77 [Kbytes/sec] received
+
+Connection Times (ms)
+              min  mean[+/-sd] median   max
+Connect:        0    0   0.0      0       0
+Processing:     2   10  28.4      7     493
+Waiting:        2    9  28.4      7     493
+Total:          2   10  28.4      7     493
+
+Percentage of the requests served within a certain time (ms)
+  50%      7
+  66%      9
+  75%     10
+  80%     10
+  90%     13
+  95%     19
+  98%     28
+  99%     29
+ 100%    493 (longest request)

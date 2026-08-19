@@ -34,8 +34,7 @@ app:
     # see KafkaConsumerConfig.
     partitions: 12
   elasticsearch:
-    host: ${ES_HOST:localhost}
-    port: ${ES_PORT:9200}
+    hosts: ${ES_HOSTS:localhost:9200}
     index: documents
   embedding:
     vector-size: 32

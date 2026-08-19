@@ -77,24 +77,48 @@ services:
       timeout: 10s
       retries: 15
 
-  elasticsearch:
+  # A real 3-node cluster, not a single-node stand-in: the index (see
+  # indexer-worker's ElasticsearchIndexService) is created with 3 primary
+  # shards + 1 replica each, so shards actually distribute across these
+  # three nodes and the cluster survives one node going down. This is what
+  # makes "horizontally scalable search" a demonstrated property instead of
+  # a claim — see docs/ARCHITECTURE.md §7b and docs/SCALE_TEST.md.
+  elasticsearch-1: &es-node
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
-    environment:
-      discovery.type: single-node
+    environment: &es-env
+      cluster.name: docsearch-cluster
+      discovery.seed_hosts: elasticsearch-1,elasticsearch-2,elasticsearch-3
+      cluster.initial_master_nodes: es01,es02,es03
       xpack.security.enabled: "false"
       ES_JAVA_OPTS: "-Xms512m -Xmx512m"
-      # Dev-only: this single-node cluster shares disk with the Docker VM
-      # itself, so host-level image/build churn can trip the default
-      # flood-stage watermark and force the index read-only. Not something
-      # you'd disable in production (where it's a real safety mechanism).
+      # Dev-only: this cluster shares disk with the Docker VM itself, so
+      # host-level image/build churn can trip the default flood-stage
+      # watermark and force indices read-only. Not something you'd disable
+      # in production (where it's a real safety mechanism).
       cluster.routing.allocation.disk.threshold_enabled: "false"
+      node.name: es01
     ports:
       - "9200:9200"
-    healthcheck:
+    healthcheck: &es-healthcheck
       test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
       interval: 10s
       timeout: 5s
-      retries: 15
+      retries: 20
+      start_period: 30s
+
+  elasticsearch-2:
+    <<: *es-node
+    environment:
+      <<: *es-env
+      node.name: es02
+    ports: []
+
+  elasticsearch-3:
+    <<: *es-node
+    environment:
+      <<: *es-env
+      node.name: es03
+    ports: []
 
   search-api:
     build:
@@ -112,8 +136,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      ES_HOST: elasticsearch
-      ES_PORT: 9200
+      ES_HOSTS: elasticsearch-1:9200,elasticsearch-2:9200,elasticsearch-3:9200
     depends_on:
       postgres-primary:
         condition: service_healthy
@@ -121,7 +144,11 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
-      elasticsearch:
+      elasticsearch-1:
+        condition: service_healthy
+      elasticsearch-2:
+        condition: service_healthy
+      elasticsearch-3:
         condition: service_healthy
 
   indexer-worker:
@@ -141,8 +168,7 @@ services:
       DB_USER: searchapp
       DB_PASSWORD: searchapp
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      ES_HOST: elasticsearch
-      ES_PORT: 9200
+      ES_HOSTS: elasticsearch-1:9200,elasticsearch-2:9200,elasticsearch-3:9200
     depends_on:
       postgres-primary:
         condition: service_healthy
@@ -150,7 +176,11 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
-      elasticsearch:
+      elasticsearch-1:
+        condition: service_healthy
+      elasticsearch-2:
+        condition: service_healthy
+      elasticsearch-3:
         condition: service_healthy
       search-api:
         condition: service_started

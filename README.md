@@ -2,12 +2,14 @@
 
 A multi-tenant document search service built for the take-home assessment: Postgres
 (hash-partitioned by tenant, primary + streaming read replica) as system of record, a
-transactional outbox feeding Kafka-driven async indexing into Elasticsearch (keyword/
-BM25 + native dense_vector/kNN for semantic search, single system, no separate vector
-database), Redis for caching and rate limiting, and Resilience4j for circuit-breaking/
-retries. Two independently-scalable Spring Boot services — `search-api` (public REST)
-and `indexer-worker` (Kafka consumer, reads the replica) — share entities/DTOs via
-`common`.
+transactional outbox feeding Kafka-driven async indexing into a real 3-node Elasticsearch
+cluster (keyword/BM25 + native dense_vector/kNN for semantic search, single system, no
+separate vector database), Redis for caching and rate limiting, and Resilience4j for
+circuit-breaking/retries/bulkheading. Two independently-scalable Spring Boot services —
+`search-api` (public REST) and `indexer-worker` (Kafka consumer, reads the replica) —
+share entities/DTOs via `common`. **Real evidence at 2,000,000 documents** (not just
+architecture claims) is in `docs/SCALE_TEST.md`, including a live Elasticsearch
+node-failure/recovery test.
 
 See `docs/ARCHITECTURE.md` for the full design (including the architectural trade-offs:
 why Elasticsearch-native vectors over a dedicated vector database, the nested-vs-flattened
@@ -18,7 +20,8 @@ what it would take to run this at 10M+ documents / 1000+ req/s / 99.95% availabi
 ## Quick start
 
 Requires Docker + Docker Compose. Everything — Postgres primary + replica, Kafka (KRaft),
-Redis, Elasticsearch, and both app services — runs via Compose:
+Redis, a 3-node Elasticsearch cluster, and both app services — runs via Compose (9
+containers total):
 
 ```bash
 docker compose up -d --build
@@ -43,6 +46,14 @@ Tear down (including both Postgres volumes, for a clean-slate rerun):
 
 ```bash
 docker compose down -v
+```
+
+To reproduce the 2,000,000-document scale test (`docs/SCALE_TEST.md`) — takes ~10-15
+minutes and several GB of disk, not part of the default startup:
+
+```bash
+python3 docs/scale_bulk_load.py 2000000 20 http://localhost:9200
+bash docs/scale_search_benchmark.sh
 ```
 
 ## API summary
@@ -103,6 +114,14 @@ full writeups (§ references below):
 - **Bootstrap/backfill recovery path** (§10) — an admin endpoint that replays a tenant's
   documents through the real indexing pipeline, including a live-tested guard against
   resurrecting soft-deleted documents.
+- **A real 3-node Elasticsearch cluster with bulkheading** (§3, §9) — not a single-node
+  stand-in: shards genuinely distributed and load-balanced across nodes, plus a
+  Resilience4j bulkhead capping concurrent Elasticsearch calls so a saturated search
+  layer can't starve requests that don't even touch it.
+- **Scale test at 2,000,000 documents** (`docs/SCALE_TEST.md`) — real bulk-load and
+  search-latency evidence, real sizing math extrapolating to 10M+, and a live
+  Elasticsearch node-kill/recovery test, all reported with an explicit "what this does
+  NOT prove" section rather than overclaiming from a laptop-scale result.
 
 ## Project layout
 
@@ -110,7 +129,7 @@ full writeups (§ references below):
 common/                     JPA entities, Kafka event schema, tenant context, mock embedding service
 search-api/                 Public REST service: writes, outbox, search, caching, rate limiting, admin/bootstrap, health
 indexer-worker/             Kafka consumer (12-way concurrency): replica reads, Elasticsearch indexing, status updates
-docker-compose.yml          Full local stack (Postgres primary + replica, Kafka, Redis, Elasticsearch, both services)
+docker-compose.yml          Full local stack (Postgres primary + replica, Kafka, Redis, 3-node Elasticsearch, both services)
 docker-compose.bluegreen.yml  Additive overlay for the blue-green demo (see docs/blue_green/)
 docker/
   postgres-primary-init/    Replication-role setup, run once on primary's first boot
@@ -118,12 +137,16 @@ docker/
 docs/
   ARCHITECTURE.md          Design doc (data flow, storage/partitioning/replication, consistency, ACLs, MQ usage)
   PRODUCTION_READINESS.md  Scalability/resilience/security/observability/performance/ops/SLA analysis
-  PERFORMANCE.md           Benchmark results + methodology + caveats
+  PERFORMANCE.md           Benchmark results at ~300 documents + methodology + caveats
+  SCALE_TEST.md            Real evidence at 2,000,000 documents: latency, sizing math, node-failure test
   EXPERIENCE_SHOWCASE.md   Template for the real-experience write-ups (candidate to fill in)
   AI_USAGE_NOTE.md         Disclosure of how AI assistance was used to build this
   curl_examples.sh         End-to-end smoke test / usage examples
-  benchmark.sh             Load test (seeds data, runs ab, saves results)
-  benchmark_results/       Raw ab output from the last benchmark run
+  benchmark.sh             Small-scale load test (seeds ~300 docs, runs ab, saves results)
+  benchmark_results/       Raw ab output from the last small-scale benchmark run
+  scale_bulk_load.py       Bulk-loads N synthetic documents directly into Elasticsearch
+  scale_search_benchmark.sh  Load-tests GET /search against the bulk-loaded corpus
+  scale_benchmark_results/  Raw ab output from the last large-scale benchmark run
   blue_green/              Blue-green deployment demo (nginx config, switch script, walkthrough)
 ```
 

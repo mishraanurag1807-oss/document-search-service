@@ -3,6 +3,8 @@ package com.example.searchservice.api.search;
 import com.example.searchservice.api.cache.SearchCacheService;
 import com.example.searchservice.api.web.dto.SearchResponse;
 import com.example.searchservice.api.web.dto.SearchResultItem;
+import io.github.resilience4j.bulkhead.BulkheadFullException;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -52,6 +54,15 @@ public class SearchOrchestrator {
         try {
             ElasticsearchSearchService.Page result = elasticsearchSearchService.search(tenantId, query, filters, page, size);
             return new SearchResponse(result.total(), result.tookMs(), false, "keyword", result.items(), result.facets());
+        } catch (BulkheadFullException | CallNotPermittedException overload) {
+            // Deliberately NOT caught-and-degraded like the branch below:
+            // an empty result set with HTTP 200 would be indistinguishable
+            // from "genuinely no matches" to the caller, hiding the fact
+            // that the system is overloaded rather than that the query
+            // failed to match anything. Let it propagate to
+            // GlobalExceptionHandler, which maps both to a 503 the caller
+            // can actually act on (back off and retry).
+            throw overload;
         } catch (Exception e) {
             log.error("Elasticsearch keyword search failed: {}", e.getMessage());
             return new SearchResponse(0, System.currentTimeMillis() - start, false, "keyword", List.of(), Map.of());
@@ -63,6 +74,8 @@ public class SearchOrchestrator {
         try {
             ElasticsearchSearchService.Page result = elasticsearchSearchService.knnSearch(tenantId, query, filters, page, size);
             return new SearchResponse(result.total(), result.tookMs(), false, "semantic", result.items(), Map.of());
+        } catch (BulkheadFullException | CallNotPermittedException overload) {
+            throw overload; // see keywordSearch's comment on this branch
         } catch (Exception e) {
             log.error("Elasticsearch kNN search failed: {}", e.getMessage());
             return new SearchResponse(0, System.currentTimeMillis() - start, false, "semantic", List.of(), Map.of());
@@ -108,6 +121,13 @@ public class SearchOrchestrator {
         return new SearchResponse(fused.size(), took, false, "hybrid", fused, keywordPage.facets());
     }
 
+    // Unlike keywordSearch/semanticSearch above, hybrid's per-leg helpers
+    // deliberately swallow every exception, including overload signals: a
+    // hybrid request should still return the best-effort results from
+    // whichever leg succeeded rather than fail the whole request because
+    // one leg was overloaded or briefly unavailable — a different,
+    // intentional trade-off for a combinator that already tolerates a
+    // degraded leg by design (see rankAndFuse).
     private ElasticsearchSearchService.Page safeSearch(String tenantId, String query, SearchFilters filters, int page, int size) {
         try {
             return elasticsearchSearchService.search(tenantId, query, filters, page, size);

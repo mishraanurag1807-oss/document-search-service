@@ -7,6 +7,7 @@ import co.elastic.clients.elasticsearch.core.search.Hit;
 import com.example.searchservice.api.web.dto.FacetBucket;
 import com.example.searchservice.api.web.dto.SearchResultItem;
 import com.example.searchservice.common.embedding.MockEmbeddingService;
+import io.github.resilience4j.bulkhead.annotation.Bulkhead;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
 import org.springframework.beans.factory.annotation.Value;
@@ -51,6 +52,14 @@ public class ElasticsearchSearchService {
     public record Page(long total, long tookMs, List<SearchResultItem> items, Map<String, List<FacetBucket>> facets) {
     }
 
+    // Bulkhead caps how many Tomcat request threads can simultaneously be
+    // blocked inside an Elasticsearch call. Without this, a slow/overloaded
+    // ES cluster can eventually consume the entire shared servlet thread
+    // pool with threads waiting on it, starving requests that don't even
+    // touch ES (e.g. GET /documents/{id}, which only reads Postgres) —
+    // circuit breakers alone don't prevent that, since they only react
+    // after a failure-rate threshold trips, not to concurrency itself.
+    @Bulkhead(name = "elasticsearch")
     @CircuitBreaker(name = "elasticsearch")
     @Retry(name = "elasticsearch")
     public Page search(String tenantId, String query, SearchFilters filters, int page, int size) throws IOException {
@@ -83,6 +92,7 @@ public class ElasticsearchSearchService {
      * post-filter, so tenant isolation holds even though this bypasses the
      * bool/multi_match query entirely.
      */
+    @Bulkhead(name = "elasticsearch")
     @CircuitBreaker(name = "elasticsearch")
     @Retry(name = "elasticsearch")
     public Page knnSearch(String tenantId, String queryText, SearchFilters filters, int page, int size) throws IOException {

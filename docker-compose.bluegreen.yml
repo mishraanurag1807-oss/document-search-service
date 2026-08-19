@@ -30,8 +30,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      ES_HOST: elasticsearch
-      ES_PORT: 9200
+      ES_HOSTS: elasticsearch-1:9200,elasticsearch-2:9200,elasticsearch-3:9200
       APP_VERSION: green
     depends_on:
       postgres-primary:
@@ -40,7 +39,11 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
-      elasticsearch:
+      elasticsearch-1:
+        condition: service_healthy
+      elasticsearch-2:
+        condition: service_healthy
+      elasticsearch-3:
         condition: service_healthy
 
   nginx:
