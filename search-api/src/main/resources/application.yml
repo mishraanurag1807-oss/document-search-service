@@ -57,6 +57,13 @@ app:
     # min.insync.replicas 2) — see PRODUCTION_READINESS.md "Scalability".
     partitions: 12
     replication-factor: 1
+    # Bootstrap/backfill replay traffic (BootstrapService) gets its own topic
+    # so a tenant-wide reindex can never queue up behind, or interleave with,
+    # real-time writes on document-events — see OutboxRelay/KafkaTopicConfig.
+    # Fewer partitions than the live topic: this is background, operator-
+    # triggered volume, not something sized for request-path throughput.
+    bootstrap-topic: document-events-bootstrap
+    bootstrap-partitions: 4
   elasticsearch:
     hosts: ${ES_HOSTS:localhost:9200}
     index: documents

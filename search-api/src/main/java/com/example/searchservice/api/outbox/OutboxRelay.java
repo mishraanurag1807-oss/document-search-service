@@ -31,16 +31,19 @@ public class OutboxRelay {
 
     private final DocumentOutboxRepository outboxRepository;
     private final KafkaTemplate<String, DocumentIndexEvent> kafkaTemplate;
-    private final String topic;
+    private final String liveTopic;
+    private final String bootstrapTopic;
     private final int batchSize;
 
     public OutboxRelay(DocumentOutboxRepository outboxRepository,
                         KafkaTemplate<String, DocumentIndexEvent> kafkaTemplate,
-                        @Value("${app.kafka.topic}") String topic,
+                        @Value("${app.kafka.topic}") String liveTopic,
+                        @Value("${app.kafka.bootstrap-topic}") String bootstrapTopic,
                         @Value("${app.outbox.batch-size:100}") int batchSize) {
         this.outboxRepository = outboxRepository;
         this.kafkaTemplate = kafkaTemplate;
-        this.topic = topic;
+        this.liveTopic = liveTopic;
+        this.bootstrapTopic = bootstrapTopic;
         this.batchSize = batchSize;
     }
 
@@ -70,6 +73,7 @@ public class OutboxRelay {
                 .actionType(entry.getActionType())
                 .occurredAt(entry.getOccurredAt())
                 .build();
+        String topic = entry.getSource() == EventSource.BOOTSTRAP ? bootstrapTopic : liveTopic;
         kafkaTemplate.send(topic, entry.getTenantId(), event).get();
         outboxRepository.delete(entry);
     }

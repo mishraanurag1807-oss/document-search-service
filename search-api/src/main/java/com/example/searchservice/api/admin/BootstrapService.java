@@ -1,5 +1,6 @@
 package com.example.searchservice.api.admin;
 
+import com.example.searchservice.api.outbox.EventSource;
 import com.example.searchservice.api.outbox.OutboxWriter;
 import com.example.searchservice.api.repository.DocumentRepository;
 import com.example.searchservice.api.web.dto.ReindexRequest;
@@ -74,7 +75,12 @@ public class BootstrapService {
             // recovering from a dropped/corrupted index — a METADATA_UPDATED
             // partial update would assume the ES doc already exists and
             // just merge fields into it, which is exactly wrong here.
-            outboxWriter.write(document.getId(), document.getTenantId(), ActionType.CONTENT_UPDATED);
+            // Tagged BOOTSTRAP, not the 3-arg overload's implicit LIVE: OutboxRelay
+            // routes this to document-events-bootstrap, a separate topic from the
+            // one live traffic uses, so a reindex covering an entire tenant/time
+            // window can't sit in front of, or slow down, real-time writes.
+            outboxWriter.write(document.getId(), document.getTenantId(), ActionType.CONTENT_UPDATED,
+                    EventSource.BOOTSTRAP);
             queued++;
         }
         return queued;

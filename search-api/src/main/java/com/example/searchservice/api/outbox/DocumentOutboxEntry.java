@@ -41,6 +41,10 @@ public class DocumentOutboxEntry {
     @Enumerated(EnumType.STRING)
     private ActionType actionType;
 
+    @Enumerated(EnumType.STRING)
+    @Builder.Default
+    private EventSource source = EventSource.LIVE;
+
     @Builder.Default
     private Instant occurredAt = Instant.now();
 }

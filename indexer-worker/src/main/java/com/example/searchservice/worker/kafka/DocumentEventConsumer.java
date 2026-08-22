@@ -37,6 +37,22 @@ public class DocumentEventConsumer {
 
     @KafkaListener(topics = "${app.kafka.topic}", containerFactory = "kafkaListenerContainerFactory")
     public void onEvent(DocumentIndexEvent event) {
+        process(event);
+    }
+
+    /**
+     * Same processing logic as onEvent, but wired to a separate topic,
+     * consumer group, and (deliberately capped) concurrency — see
+     * KafkaConsumerConfig#bootstrapListenerContainerFactory. This is what a
+     * bootstrap reindex actually flows through, never document-events, so a
+     * tenant-wide replay can't add lag to real-time writes.
+     */
+    @KafkaListener(topics = "${app.kafka.bootstrap-topic}", containerFactory = "bootstrapListenerContainerFactory")
+    public void onBootstrapEvent(DocumentIndexEvent event) {
+        process(event);
+    }
+
+    private void process(DocumentIndexEvent event) {
         log.info("Consuming {} for document {} (tenant {})", event.getActionType(), event.getDocumentId(), event.getTenantId());
         try {
             switch (event.getActionType()) {
@@ -123,11 +139,13 @@ public class DocumentEventConsumer {
     }
 
     /**
-     * Listens to the dead-letter topic so a document that permanently fails
-     * to index is marked FAILED in Postgres instead of silently staying
-     * PENDING forever.
+     * Listens to both dead-letter topics (live and bootstrap) so a document
+     * that permanently fails to index is marked FAILED in Postgres instead
+     * of silently staying PENDING forever, regardless of which path it came
+     * through.
      */
-    @KafkaListener(topics = "${app.kafka.topic}.DLT", containerFactory = "dltListenerContainerFactory")
+    @KafkaListener(topics = {"${app.kafka.topic}.DLT", "${app.kafka.bootstrap-topic}.DLT"},
+            containerFactory = "dltListenerContainerFactory")
     public void onDeadLetter(org.apache.kafka.clients.consumer.ConsumerRecord<String, Object> record) {
         if (record.value() instanceof DocumentIndexEvent event) {
             log.error("Document {} moved to DLT after exhausting retries, marking FAILED", event.getDocumentId());

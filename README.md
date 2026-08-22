@@ -58,8 +58,11 @@ bash docs/scale_search_benchmark.sh
 
 ## API summary
 
-All endpoints except `/health`, `/version`, and `/admin/*` require an `X-Tenant-Id`
-header. Configured tenants: `acme`, `globex` (seeded by `V1__init_schema.sql`).
+All endpoints except `/health`, `/version`, and `/admin/*` require a tenant,
+supplied as the `X-Tenant-Id` header (preferred) or, if the header is absent,
+a `?tenant=` query param — e.g. `GET /search?q=revenue&tenant=acme` works with
+no header at all. Configured tenants: `acme`, `globex` (seeded by
+`V1__init_schema.sql`).
 
 | Method | Path | Description |
 |---|---|---|

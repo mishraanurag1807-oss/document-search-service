@@ -33,6 +33,15 @@ app:
     # topic's partition count) — used here to size consumer concurrency,
     # see KafkaConsumerConfig.
     partitions: 12
+    # Bootstrap replay traffic (search-api's BootstrapService) lands on its
+    # own topic and is consumed here by a separate, deliberately low-
+    # concurrency listener under its own consumer group — see
+    # KafkaConsumerConfig#bootstrapListenerContainerFactory. This is what
+    # actually keeps a huge reindex from starving the live listener's
+    # threads/DB-connection budget, not just from sharing a topic.
+    bootstrap-topic: document-events-bootstrap
+    bootstrap-partitions: 4
+    bootstrap-consumer-group: search-indexer-bootstrap
   elasticsearch:
     hosts: ${ES_HOSTS:localhost:9200}
     index: documents

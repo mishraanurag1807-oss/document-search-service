@@ -47,11 +47,18 @@ public class TenantResolutionFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        // Header takes priority when both are present. The ?tenant= fallback exists
+        // only so GET /search?q=&tenant= (the assignment's literal endpoint signature)
+        // works without the header; it carries the same trust level as the header
+        // itself (see PRODUCTION_READINESS.md's Security section on X-Tenant-Id).
         String tenantId = request.getHeader(TENANT_HEADER);
+        if (tenantId == null || tenantId.isBlank()) {
+            tenantId = request.getParameter("tenant");
+        }
 
         if (tenantId == null || tenantId.isBlank()) {
             writeError(response, HttpServletResponse.SC_BAD_REQUEST, "missing_tenant",
-                    "Required header '" + TENANT_HEADER + "' was not supplied");
+                    "Required header '" + TENANT_HEADER + "' (or '?tenant=' query param) was not supplied");
             return;
         }
 

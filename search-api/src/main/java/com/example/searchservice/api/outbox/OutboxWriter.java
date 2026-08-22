@@ -21,10 +21,15 @@ public class OutboxWriter {
     }
 
     public void write(UUID documentId, String tenantId, ActionType actionType) {
+        write(documentId, tenantId, actionType, EventSource.LIVE);
+    }
+
+    public void write(UUID documentId, String tenantId, ActionType actionType, EventSource source) {
         outboxRepository.save(DocumentOutboxEntry.builder()
                 .documentId(documentId)
                 .tenantId(tenantId)
                 .actionType(actionType)
+                .source(source)
                 .occurredAt(Instant.now())
                 .build());
     }

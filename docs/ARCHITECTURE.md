@@ -13,17 +13,19 @@ flowchart LR
 
     api -->|write + outbox row, same txn| pg[(Postgres primary<br/>system of record)]
     relay[OutboxRelay] -->|poll| pg
-    relay -->|publish thin event| kafka[[Kafka<br/>document-events]]
+    relay -->|publish, source=LIVE| kafka[[Kafka<br/>document-events]]
+    relay -->|publish, source=BOOTSTRAP| kafkab[[Kafka<br/>document-events-bootstrap]]
     api -->|cache-aside| redis[(Redis)]
     api -->|keyword/semantic/hybrid| es[(Elasticsearch<br/>text + dense_vector)]
 
     pg -->|streaming replication| replica[(Postgres replica)]
 
-    kafka -->|consume, 12-way concurrency| worker[indexer-worker]
+    kafka -->|consume, 12-way concurrency<br/>group: search-indexer| worker[indexer-worker]
+    kafkab -->|consume, 2-way concurrency<br/>group: search-indexer-bootstrap| worker
     worker -->|fetch current state| replica
     worker -->|index / partial update| es
     worker -->|status update| pg
-    worker -.->|exhausted retries| dlt[[document-events.DLT]]
+    worker -.->|exhausted retries| dlt[[document-events.DLT /<br/>document-events-bootstrap.DLT]]
 ```
 
 Both services scale horizontally: search-api behind a load balancer (stateless — rate-limit counters and cache live in Redis, not in-process), indexer-worker by adding consumers to the `search-indexer` Kafka consumer group (bounded by the topic's partition count).
@@ -166,7 +168,9 @@ Every Elasticsearch call from `ElasticsearchSearchService` also runs behind a Re
 
 ## 10. Bootstrap / backfill
 
-`POST /admin/reindex` (`{tenantId, fromUpdatedAt?, toUpdatedAt?}`) replays every non-deleted document in the window through the exact same outbox → Kafka → indexer-worker pipeline normal writes use, rather than a bespoke recovery script. This is the answer to "the ES index got dropped," "a mapping changed," or "a bug corrupted some documents' index state" — there was previously no recovery path except manual SQL. It always emits `CONTENT_UPDATED` (forcing a full reindex, since a `METADATA_UPDATED` partial update would wrongly assume the ES document already exists), and explicitly skips soft-deleted documents — an earlier version didn't, and a live end-to-end test caught it: a bootstrap replay was resurrecting a deleted document into search results by reindexing it unconditionally. Both `BootstrapService` (skips at the source) and `DocumentEventConsumer` (checks `status` before indexing, regardless of caller) now guard against this — deliberate defense in depth, not redundancy.
+`POST /admin/reindex` (`{tenantId, fromUpdatedAt?, toUpdatedAt?}`) replays every non-deleted document in the window through the outbox → Kafka → indexer-worker pipeline, rather than a bespoke recovery script. This is the answer to "the ES index got dropped," "a mapping changed," or "a bug corrupted some documents' index state" — there was previously no recovery path except manual SQL. It always emits `CONTENT_UPDATED` (forcing a full reindex, since a `METADATA_UPDATED` partial update would wrongly assume the ES document already exists), and explicitly skips soft-deleted documents — an earlier version didn't, and a live end-to-end test caught it: a bootstrap replay was resurrecting a deleted document into search results by reindexing it unconditionally. Both `BootstrapService` (skips at the source) and `DocumentEventConsumer` (checks `status` before indexing, regardless of caller) now guard against this — deliberate defense in depth, not redundancy.
+
+It does **not** share document-events with live writes. `BootstrapService` tags every outbox row it writes with `source=BOOTSTRAP` (vs. the default `LIVE` for `DocumentService`'s create/update/delete), and `OutboxRelay` reads that tag to pick the topic: `LIVE` → `document-events`, `BOOTSTRAP` → `document-events-bootstrap`. A tenant-wide reindex can queue hundreds of thousands of rows in one call; without a separate topic those would land in the same partitions live traffic uses, and since a consumer processes a partition strictly in offset order, a huge replay would sit in front of (or get interleaved with) a real user's create/update, delaying it for as long as the backlog takes to drain. Splitting the topic isn't enough on its own — `indexer-worker` also runs the bootstrap topic under its own consumer group (`search-indexer-bootstrap`, separate from `search-indexer`) and its own listener container factory capped at 2 threads regardless of partition count (`KafkaConsumerConfig#bootstrapListenerContainerFactory`), so a backlog there can't consume the CPU or replica DB connections the live listener's 12 threads depend on either. Both groups' consumer lag are then independent metrics — an operator can watch a bootstrap replay drain without it ever showing up as (or getting "fixed" as) live-path lag. This is the same shape as running a low-priority SQS queue alongside a high-priority one instead of one shared queue; Kafka's unit of isolation is the topic (plus, here, the consumer group and thread pool on the receiving side) rather than a queue.
 
 ## 11. Kafka: partitioning and consumer concurrency
 
@@ -174,7 +178,9 @@ Every Elasticsearch call from `ElasticsearchSearchService` also runs behind a Re
 
 12 partitions is a local demo number, not a production one. Sizing for the assignment's 1M+ events/sec target is `target_throughput / per_partition_throughput` — at a conservative ~5k msgs/sec/partition (small JSON messages, one consumer-side ES write per message) that's roughly 200 partitions, spread across a 3+ broker cluster (replication-factor 3, `min.insync.replicas` 2). See `PRODUCTION_READINESS.md` for the full sizing discussion.
 
-Failed indexing attempts retry 3× with backoff, then land on `document-events.DLT`, consumed by a second listener that marks the document `FAILED` in Postgres.
+Failed indexing attempts retry 3× with backoff, then land on `document-events.DLT` (or `document-events-bootstrap.DLT` for a failed bootstrap-sourced event), both consumed by the same DLT listener that marks the document `FAILED` in Postgres regardless of which topic it came from.
+
+`document-events-bootstrap` runs 4 partitions locally (fewer than the live topic's 12 — this is low-priority background volume, not something sized for request-path throughput) and its own `search-indexer-bootstrap` consumer group, deliberately capped at 2 listener threads in `indexer-worker` — see §10.
 
 ## 12. Multi-tenancy approach
 
